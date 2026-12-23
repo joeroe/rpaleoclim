@@ -1,3 +1,6 @@
+# Keep a reference to the real download_paleoclim() before mocking it offline
+real_download_paleoclim <- download_paleoclim
+
 # Make sure tests don't rely on an internet connection
 local_mocked_bindings(
   download_paleoclim = function(url, tmpfile, as, quiet = FALSE) {
@@ -173,4 +176,34 @@ test_that('error if load_paleoclim(as = "raster") is used without raster', {
   local_mocked_bindings(requireNamespace = function(...) FALSE)
   expect_error(load_paleoclim(testfile, as = "raster"),
                class = "rpaleoclim_missing_package")
+})
+
+test_that('server errors emit a warning and return NA', {
+  local_mocked_bindings(download_paleoclim = real_download_paleoclim)
+  tmp <- fs::path_temp(paste0("test-download-", as.numeric(Sys.time())))
+  fs::dir_create(tmp)
+  on.exit(fs::dir_delete(tmp), add = TRUE)
+
+  fetch_with_status <- function(status_code, copy_file = FALSE) {
+    with_mocked_bindings(
+      paleoclim("lh", "10m", skip_cache = TRUE,
+                cache_path = tmp, quiet = TRUE),
+      curl_fetch_disk = function(url, path, handle = NULL) {
+        if (copy_file) {
+          fs::file_copy(testfile, path, overwrite = TRUE)
+        }
+        list(status_code = status_code)
+      },
+      .package = "curl"
+    )
+  }
+
+  expect_warning(res_500 <- fetch_with_status(500L), class = "http_500")
+  expect_identical(res_500, NA)
+
+  expect_warning(res_404 <- fetch_with_status(404L), class = "http_404")
+  expect_identical(res_404, NA)
+
+  expect_warning(res_200 <- fetch_with_status(200L, copy_file = TRUE), NA)
+  expect_s4_class(res_200, "SpatRaster")
 })
